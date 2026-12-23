@@ -15,7 +15,7 @@ from gold_detector.bgs_states import (
     SystemStationWarnings,
 )
 from gold_detector.config import Settings
-from gold_detector.market_database import MarketDatabase
+from gold_detector.market_database import END_CONFIRMATION_SCANS, MarketDatabase
 from gold_detector.messaging import DiscordMessenger
 from gold_detector.services import (
     GuildPreferencesService,
@@ -299,6 +299,9 @@ def test_scan_tracks_exposure_outside_discovery_and_suppresses_new_recipients(
         await messenger.dispatch_from_database(db)
         assert new_channel.sent_messages == []
         active_states = []
+        for _ in range(END_CONFIRMATION_SCANS - 1):
+            scan()
+            assert "Hale Orbital" in db.read_all_entries()["Albarib"]["stations"]
         scan()
         assert db.read_all_entries() == {}
         assert len(channel.sent_messages) == 1

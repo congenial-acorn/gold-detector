@@ -8,7 +8,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from gold_detector.market_database import MarketDatabase
+from gold_detector.market_database import END_CONFIRMATION_SCANS, MarketDatabase
 
 
 @pytest.fixture
@@ -248,6 +248,10 @@ def test_exposed_episode_stays_suppressed_until_both_sources_clear(
     assert entry["sent_to"]["guild"] == {"1": True}
     db.write_powerplay_entry("Sol", "system", "Power", "Stronghold", "50%")
 
+    for _ in range(END_CONFIRMATION_SCANS - 1):
+        assert not observe(29000, False)
+    entry = db.read_all_entries()["Sol"]["stations"]["Station"]["metals"]["Gold"]
+    assert entry["sent_to"]["guild"] == {"1": True}
     assert not observe(29000, False)
     assert db.read_all_entries()["Sol"]["stations"] == {}
     assert db.read_all_entries()["Sol"]["powerplay"]["status"] == "Stronghold"
@@ -257,6 +261,60 @@ def test_exposed_episode_stays_suppressed_until_both_sources_clear(
     assert db.read_all_entries()["Sol"]["stations"]["Station"]["metals"]["Gold"][
         "lifecycle"
     ]["episode_id"] != episode
+
+
+def test_transient_end_reading_keeps_hidden_episode_and_delivery_history(db):
+    def observe(active: bool | None) -> bool:
+        return db.write_market_entry(
+            "Sol", "system", "Station", "Outpost", "market", "Gold", 25000,
+            price=29000, owner="Owner", infrastructure_failure=active,
+        )
+
+    def lifecycle() -> dict[str, Any]:
+        return db.read_all_entries()["Sol"]["stations"]["Station"]["metals"][
+            "Gold"
+        ]["lifecycle"]
+
+    assert observe(True)
+    db.mark_market_alerts_sent_batch([("Sol", "Station", "Gold", "user", "1")])
+    episode = lifecycle()["episode_id"]
+
+    assert not observe(False)
+    assert lifecycle()["state"] == "hidden"
+    assert observe(True)
+    assert lifecycle()["episode_id"] == episode
+    assert db.has_market_alert_been_sent("Sol", "Station", "Gold", "user", "1")
+
+    # Unknown faction evidence neither confirms nor resets a pending end.
+    assert not observe(False)
+    assert not observe(None)
+    for _ in range(END_CONFIRMATION_SCANS - 2):
+        assert not observe(False)
+    assert lifecycle()["end_observations"] == END_CONFIRMATION_SCANS - 1
+    assert not observe(False)
+    assert db.read_all_entries() == {}
+
+
+def test_legacy_lifecycle_without_end_observations_requires_confirmation(db_path):
+    legacy = MarketDatabase(db_path)
+    assert legacy.write_market_entry(
+        "Sol", "system", "Station", "Outpost", "market", "Gold", 25000,
+        price=29000, owner="Owner", infrastructure_failure=True,
+    )
+    data = load_data(db_path)
+    del data["Sol"]["stations"]["Station"]["metals"]["Gold"]["lifecycle"][
+        "end_observations"
+    ]
+    with open(db_path, "w", encoding="utf-8") as handle:
+        json.dump(data, handle)
+
+    db = MarketDatabase(db_path)
+    for _ in range(END_CONFIRMATION_SCANS - 1):
+        db.write_market_entry(
+            "Sol", "system", "Station", "Outpost", "market", "Gold", 25000,
+            price=29000, owner="Owner", infrastructure_failure=False,
+        )
+    assert "Station" in db.read_all_entries()["Sol"]["stations"]
 
 
 def test_mark_market_alerts_sent_batch_and_has_market_alert_been_sent(db, db_path):

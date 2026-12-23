@@ -85,7 +85,15 @@ def _station_faction_state(
             factions[system_address] = fetch_system_factions(system_address)
         active_states = factions[system_address].get(owner.href)
         if active_states is None:
+            logger.warning(
+                "Owner %s (%s) of %s missing from faction table of %s",
+                owner.name, owner.href, station_name, system_address,
+            )
             return owner.name, None
+        logger.debug(
+            "Owner of %s: %s (%s) active states=%s",
+            station_name, owner.name, owner.href, list(active_states),
+        )
         return owner.name, any(
             state.casefold() == "infrastructure failure" for state in active_states
         )

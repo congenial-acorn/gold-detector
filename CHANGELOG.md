@@ -1,3 +1,8 @@
+## [1.12.1]
+
+### Fixed
+Added a delay between end of Infrastructure Failure and database record deletion to prevent duplicate alerts when data sources are flaky.
+
 ## [1.12.0]
 
 ### Added

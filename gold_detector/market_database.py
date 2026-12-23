@@ -25,6 +25,8 @@ class MarketLifecycle(TypedDict):
     faction_observed_at: float | None
     exposed_at: float | None
     state_changed_at: float | None
+    # Consecutive scans whose owner lacked Infrastructure Failure.
+    end_observations: NotRequired[int]
 
 
 class SentToMap(TypedDict):
@@ -62,6 +64,10 @@ DatabaseData = dict[str, SystemEntry]
 JsonDict = dict[str, object]
 
 logger = logging.getLogger("gold.database")
+
+# One Inara reading without Infrastructure Failure can be a transient data
+# glitch; ending on it wipes sent_to and re-alerts everyone next scan.
+END_CONFIRMATION_SCANS = 3
 
 
 class MarketDatabase:
@@ -142,6 +148,7 @@ class MarketDatabase:
             "faction_observed_at": None,
             "exposed_at": None,
             "state_changed_at": None,
+            "end_observations": 0,
         }
 
     def _normalize_metal_entry(self, metal_data: object) -> MetalEntry:
@@ -338,8 +345,19 @@ class MarketDatabase:
                     lifecycle["owner"] = owner
                     lifecycle["infrastructure_failure"] = infrastructure_failure
                     lifecycle["faction_observed_at"] = now
+                    lifecycle["end_observations"] = (
+                        lifecycle.get("end_observations", 0) + 1
+                        if infrastructure_failure is False
+                        else 0
+                    )
+                end_observations = lifecycle.get("end_observations", 0)
                 if infrastructure_failure is False and normal_price:
-                    lifecycle["state"] = "ended"
+                    if end_observations >= END_CONFIRMATION_SCANS:
+                        lifecycle["state"] = "ended"
+                    elif previous_state != "hidden":
+                        lifecycle["state"] = "ended_pending_sync"
+                    # An unconfirmed end keeps a hidden episode (and its
+                    # sent_to) intact; it is ineligible until IF returns.
                 elif infrastructure_failure is False or (
                     normal_price and previous_state != "hidden"
                 ):
@@ -350,6 +368,17 @@ class MarketDatabase:
                         lifecycle["exposed_at"] = now
                 if lifecycle["state"] != previous_state:
                     lifecycle["state_changed_at"] = now
+                if (
+                    lifecycle["state"] != previous_state
+                    or infrastructure_failure is False
+                ):
+                    logger.info(
+                        "Episode %s %s @ %s (%s): %s -> %s "
+                        "(IF=%s, owner=%s, price=%s, end_obs=%d/%d)",
+                        lifecycle["episode_id"], metal, station_name, system_name,
+                        previous_state, lifecycle["state"], infrastructure_failure,
+                        owner, price, end_observations, END_CONFIRMATION_SCANS,
+                    )
                 lifecycle["eligible"] = (
                     lifecycle["state"] == "hidden"
                     and infrastructure_failure is True
